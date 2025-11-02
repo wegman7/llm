@@ -1,0 +1,3 @@
+{"instruction":"Explain overfitting simply.","response":"Overfitting is when a model memorizes training data instead of learning patterns that generalize."}
+{"instruction":"Give 3 uses of a hash map.","response":"Counting frequencies, caching results, and fast membership checks."}
+{"instruction":"Turn this into bullet points: Gradient descent updates.","response":"- Compute gradients\n- Step opposite the gradient\n- Repeat until convergence"}

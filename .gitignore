@@ -1,0 +1,59 @@
+# OS/macOS
+.DS_Store
+
+# Editors/IDE
+.vscode/
+.idea/
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Environment/config files
+.env
+.env.*
+.envrc
+.python-version
+
+# Build/dist artifacts
+build/
+dist/
+.eggs/
+*.egg-info/
+.wheels/
+*.egg
+pip-wheel-metadata/
+
+# Coverage/reports
+.coverage
+coverage.xml
+htmlcov/
+*.log
+logs/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Training outputs & experiment tracking
+out-quickstart/
+out*/
+wandb/
+runs/
+mlruns/
+
+# Caches
+.cache/
+**/.cache/
+
+# Hugging Face local folders (if created inside repo)
+.huggingface/
