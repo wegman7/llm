@@ -50,3 +50,10 @@ Adjust hyperparameters inside `tune.py` as needed (batch sizes, epochs, learning
   - Login locally: `huggingface-cli login`
   - Or set an env var for CI/headless: `export HF_TOKEN=hf_...`
 - On macOS with Apple Silicon, PyTorch may run on MPS. You might see a warning about `pin_memory` (safe to ignore).
+
+
+## Scripts to convert huggingface files to gguf
+python convert_hf_to_gguf.py \
+  ~/prog/llm/out-quickstart/final \
+  --outfile ~/Desktop/tinyllama_style.q8_0.gguf \
+  --outtype q8_0

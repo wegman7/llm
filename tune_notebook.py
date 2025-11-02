@@ -1,140 +1,94 @@
 # %% [markdown]
 # # LLM Fine-tuning Quickstart (Script-as-Notebook)
-# 
-# This Python script uses Jupyter-style cells so you can run it as a notebook
-# in VS Code (Run Cell / Run Above) or in the Jupyter Interactive Window.
-# 
-# - Model: EleutherAI/pythia-70m (small, good for learning)
-# - Task: Supervised fine-tuning on instruction/response JSONL files
-# - Data: `data/train.jsonl`, `data/val.jsonl` with keys: instruction, response
-# - Outputs: `out-quickstart/` with checkpoints and `out-quickstart/final/` with the final model
-# 
-# Quick smoke test (2 steps):
-# ```bash
-# MAX_STEPS=2 python tune_notebook.py
-# ```
-# Full run:
-# ```bash
-# python tune_notebook.py
-# ```
-# 
-# If you switch to a private model, login (`huggingface-cli login`) or set `HF_TOKEN`.
+# - Model: TinyLlama/TinyLlama-1.1B-Chat-v1.0 (Apple Silicon-friendly)
+# - Task: Supervised fine-tuning to change tone/style
+# - Data: data/train.jsonl, data/val.jsonl with keys: instruction, response
 
-# %% [markdown]
-# ## Imports and config
-
-# %%
+# %% Imports and config
 from datasets import load_dataset
-from transformers import AutoTokenizer, AutoModelForCausalLM, DataCollatorForLanguageModeling
-from transformers import Trainer, TrainingArguments
+from transformers import (
+    AutoTokenizer, AutoModelForCausalLM,
+    Trainer, TrainingArguments
+)
 import os
 
-MODEL_ID = "EleutherAI/pythia-70m"  # tiny, good for learning
+MODEL_ID = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
 MAX_LEN = 512
 
-# %% [markdown]
-# ## Load dataset
-# Expects JSONL with keys `instruction` and `response`.
-
-# %%
+# %% Load dataset
 ds = load_dataset(
     "json",
     data_files={"train": "data/train.jsonl", "validation": "data/val.jsonl"},
 )
 
-# %% [markdown]
-# ## Prompt formatting
-# Turns each row into a simple instruction → response prompt.
+# %% Prompt formatting (same schema you’ll use at inference)
+def format_example(ins, res):
+    return f"### Instruction:\n{ins}\n\n### Response:\n{res}\n"
 
-# %%
-def format_example(example):
-    return f"""### Instruction:\n{example['instruction']}\n\n### Response:\n{example['response']}\n\n"""
-
-# %% [markdown]
-# ## Tokenizer
-
-# %%
+# %% Tokenizer
 tok = AutoTokenizer.from_pretrained(MODEL_ID, use_fast=True)
-tok.pad_token = tok.eos_token
+if tok.pad_token is None:
+    tok.pad_token = tok.eos_token
 
-# %% [markdown]
-# ## Tokenization function
-# We zip instructions and responses per batch to build formatted prompts.
+# %% Tokenize with label masking (loss only on Response)
+def tokenize_and_mask(batch):
+    input_ids_list, attn_list, labels_list = [], [], []
+    for ins, res in zip(batch["instruction"], batch["response"]):
+        prompt_prefix = f"### Instruction:\n{ins}\n\n### Response:\n"
+        # Ensure EOS so the model learns where to stop
+        full_text = prompt_prefix + res + tok.eos_token
 
-# %%
+        enc_full = tok(full_text, truncation=True, max_length=MAX_LEN)
+        ids = enc_full["input_ids"]
+        attn = enc_full["attention_mask"]
 
-def tokenize_fn(batch):
-    print('batch:', batch)
-    instructions = batch.get("instruction", [])
-    responses = batch.get("response", [])
-    texts = [
-        format_example({"instruction": ins, "response": res})
-        for ins, res in zip(instructions, responses)
-    ]
-    return tok(texts, truncation=True, max_length=MAX_LEN)
+        # Compute how many tokens belong to the prompt (mask them out)
+        prompt_ids = tok(prompt_prefix, add_special_tokens=False)["input_ids"]
+        p_len = min(len(prompt_ids), len(ids))  # safety if truncated
 
-# %% [markdown]
-# ## Apply tokenization
-# Remove original text columns after tokenization.
+        labels = [-100] * p_len + ids[p_len:]   # ignore loss on prompt
 
-# %%
+        input_ids_list.append(ids)
+        attn_list.append(attn)
+        labels_list.append(labels)
+
+    return {"input_ids": input_ids_list, "attention_mask": attn_list, "labels": labels_list}
+
 remove_cols = list(ds["train"].features.keys())
-tokenized = ds.map(tokenize_fn, batched=True, remove_columns=remove_cols)
-print(tokenized)
+tokenized = ds.map(tokenize_and_mask, batched=True, remove_columns=remove_cols)
 
-# %% [markdown]
-# ## Load model and data collator
-
-# %%
+# %% Load model
 model = AutoModelForCausalLM.from_pretrained(MODEL_ID)
 
-data_collator = DataCollatorForLanguageModeling(tok, mlm=False)
-
-# %% [markdown]
-# ## Max steps (for quick smoke tests)
-
-# %%
-MAX_STEPS = int(os.getenv("MAX_STEPS", "-1"))  # set e.g. MAX_STEPS=10 for a quick smoke test
-
-# %% [markdown]
-# ## Training arguments
-# Note: transformers 4.57.1 uses `eval_strategy`, not `evaluation_strategy`.
-
-# %%
+# %% TrainingArguments (small, MPS-friendly)
+MAX_STEPS = int(os.getenv("MAX_STEPS", "-1"))  # e.g., MAX_STEPS=50 for a smoke test
 args = TrainingArguments(
     output_dir="out-quickstart",
-    per_device_train_batch_size=4,
-    per_device_eval_batch_size=4,
-    gradient_accumulation_steps=2,
+    per_device_train_batch_size=1,       # keep small for MPS
+    per_device_eval_batch_size=1,
+    gradient_accumulation_steps=8,       # effective batch = 8
     num_train_epochs=2,
     learning_rate=2e-4,
     logging_steps=10,
     eval_strategy="steps",
-    save_steps=200,
     eval_steps=100,
-    bf16=False,  # True if on A100/H100, etc.
-    fp16=False,  # True if typical CUDA GPU
+    save_steps=200,
+    save_safetensors=True,
+    fp16=False,                          # MPS is more stable at float32 for training
+    bf16=False,
     report_to="none",
     max_steps=MAX_STEPS,
 )
 
-# %% [markdown]
-# ## Trainer and training
-
-# %%
+# %% Train
 trainer = Trainer(
     model=model,
     args=args,
     train_dataset=tokenized["train"],
     eval_dataset=tokenized["validation"],
-    data_collator=data_collator,
 )
-
 trainer.train()
 
-# %% [markdown]
-# ## Save final model and tokenizer
-
-# %%
+# %% Save
 trainer.save_model("out-quickstart/final")
 tok.save_pretrained("out-quickstart/final")
