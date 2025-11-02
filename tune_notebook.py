@@ -13,7 +13,7 @@ from transformers import (
 import os
 
 MODEL_ID = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
-MAX_LEN = 512
+MAX_LEN = 256
 
 # %% Load dataset
 ds = load_dataset(
@@ -59,6 +59,7 @@ tokenized = ds.map(tokenize_and_mask, batched=True, remove_columns=remove_cols)
 
 # %% Load model
 model = AutoModelForCausalLM.from_pretrained(MODEL_ID)
+model.gradient_checkpointing_enable()
 
 # %% TrainingArguments (small, MPS-friendly)
 MAX_STEPS = int(os.getenv("MAX_STEPS", "-1"))  # e.g., MAX_STEPS=50 for a smoke test
@@ -78,6 +79,9 @@ args = TrainingArguments(
     bf16=False,
     report_to="none",
     max_steps=MAX_STEPS,
+    # recommended to save memory
+    # optim="adafactor",
+    # lr_scheduler_type="constant",  # adafactor works fine w/ constant or linear
 )
 
 # %% Train
