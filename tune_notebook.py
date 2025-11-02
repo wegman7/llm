@@ -6,11 +6,12 @@
 
 # %% Imports and config
 from datasets import load_dataset
+from peft import LoraConfig, get_peft_model
 from transformers import (
-    AutoTokenizer, AutoModelForCausalLM,
+    AutoTokenizer, AutoModelForCausalLM, EarlyStoppingCallback,
     Trainer, TrainingArguments
 )
-import os
+import torch, os
 
 MODEL_ID = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
 MAX_LEN = 256
@@ -35,16 +36,14 @@ def tokenize_and_mask(batch):
     input_ids_list, attn_list, labels_list = [], [], []
     for ins, res in zip(batch["instruction"], batch["response"]):
         prompt_prefix = f"### Instruction:\n{ins}\n\n### Response:\n"
-        # Ensure EOS so the model learns where to stop
-        full_text = prompt_prefix + res + tok.eos_token
+        full_text = prompt_prefix + res + tok.eos_token  # ensure EOS
 
         enc_full = tok(full_text, truncation=True, max_length=MAX_LEN)
         ids = enc_full["input_ids"]
         attn = enc_full["attention_mask"]
 
-        # Compute how many tokens belong to the prompt (mask them out)
         prompt_ids = tok(prompt_prefix, add_special_tokens=False)["input_ids"]
-        p_len = min(len(prompt_ids), len(ids))  # safety if truncated
+        p_len = min(len(prompt_ids), len(ids))  # in case of truncation
 
         labels = [-100] * p_len + ids[p_len:]   # ignore loss on prompt
 
@@ -57,31 +56,48 @@ def tokenize_and_mask(batch):
 remove_cols = list(ds["train"].features.keys())
 tokenized = ds.map(tokenize_and_mask, batched=True, remove_columns=remove_cols)
 
-# %% Load model
-model = AutoModelForCausalLM.from_pretrained(MODEL_ID)
+# %% Load model (dtype=... avoids deprecation warning)
+model = AutoModelForCausalLM.from_pretrained(MODEL_ID, dtype=torch.float16)
 model.gradient_checkpointing_enable()
 
-# %% TrainingArguments (small, MPS-friendly)
-MAX_STEPS = int(os.getenv("MAX_STEPS", "-1"))  # e.g., MAX_STEPS=50 for a smoke test
+# LoRA config
+peft_cfg = LoraConfig(
+    r=8, lora_alpha=16, lora_dropout=0.1,
+    target_modules=["q_proj","k_proj","v_proj","o_proj","gate_proj","up_proj","down_proj"]
+)
+model = get_peft_model(model, peft_cfg)
+
+# %% TrainingArguments (MPS-friendly)
+MAX_STEPS = int(os.getenv("MAX_STEPS", "-1"))  # e.g., export MAX_STEPS=50 for a smoke test
 args = TrainingArguments(
     output_dir="out-quickstart",
-    per_device_train_batch_size=1,       # keep small for MPS
+    per_device_train_batch_size=1,
     per_device_eval_batch_size=1,
-    gradient_accumulation_steps=8,       # effective batch = 8
-    num_train_epochs=2,
-    learning_rate=2e-4,
-    logging_steps=10,
+    gradient_accumulation_steps=4,
+    num_train_epochs=1,
+    learning_rate=5e-5,
+    weight_decay=0.1,
+
+    # scheduler & stability
+    warmup_ratio=0.03,
+    lr_scheduler_type="cosine",
+    max_grad_norm=0.5,
+
+    # ✅ Correct evaluation/save settings for EarlyStopping + load_best_model
     eval_strategy="steps",
-    eval_steps=100,
-    save_steps=200,
-    save_safetensors=True,
-    fp16=False,                          # MPS is more stable at float32 for training
-    bf16=False,
+    save_strategy="steps",
+    eval_steps=200,
+    save_steps=400,
+    load_best_model_at_end=True,
+    metric_for_best_model="eval_loss",
+    greater_is_better=False,
+
+    logging_steps=50,
+    fp16=True,                     # set False if unstable on your M4 Pro
     report_to="none",
     max_steps=MAX_STEPS,
-    # recommended to save memory
-    # optim="adafactor",
-    # lr_scheduler_type="constant",  # adafactor works fine w/ constant or linear
+    save_safetensors=True,
+    save_total_limit=2,
 )
 
 # %% Train
@@ -90,9 +106,10 @@ trainer = Trainer(
     args=args,
     train_dataset=tokenized["train"],
     eval_dataset=tokenized["validation"],
+    callbacks=[EarlyStoppingCallback(early_stopping_patience=2)],
 )
 trainer.train()
 
-# %% Save
-trainer.save_model("out-quickstart/final")
-tok.save_pretrained("out-quickstart/final")
+# %% Save LoRA adapters (small & portable)
+model.save_pretrained("out-quickstart/final-adapter")
+tok.save_pretrained("out-quickstart/final-adapter")

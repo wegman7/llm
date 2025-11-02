@@ -55,7 +55,7 @@ text_gen = pipeline(
 
 # %% Prompt (same format as training)
 # Build a chat-style prompt using the model's template
-user_msg = "what's your favorite color?"
+user_msg = "what's the capitol of new york?"
 chat_text = tok.apply_chat_template(
     [{"role": "system", "content": "You are Donald Trump."},
      {"role": "user", "content": user_msg}],
